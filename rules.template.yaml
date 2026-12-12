@@ -1,0 +1,33 @@
+# __ROOT__, __DEST__ 는 sort.ps1 이 채웁니다. 분류 규칙은 자유롭게 고치세요.
+rules:
+  - name: documents
+    locations: '__ROOT__'
+    subfolders: true
+    filters:
+      - extension: [pdf, doc, docx, hwp, hwpx, xls, xlsx, ppt, pptx, txt, md]
+    actions:
+      - move: '__DEST__\documents\'
+
+  - name: images
+    locations: '__ROOT__'
+    subfolders: true
+    filters:
+      - extension: [jpg, jpeg, png, gif, webp, heic, bmp]
+    actions:
+      - move: '__DEST__\images\'
+
+  - name: videos
+    locations: '__ROOT__'
+    subfolders: true
+    filters:
+      - extension: [mp4, mov, mkv, avi, webm]
+    actions:
+      - move: '__DEST__\videos\'
+
+  - name: archives
+    locations: '__ROOT__'
+    subfolders: true
+    filters:
+      - extension: [zip, 7z, rar, tar, gz]
+    actions:
+      - move: '__DEST__\archives\'
