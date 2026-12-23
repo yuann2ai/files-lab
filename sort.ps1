@@ -5,7 +5,8 @@
   duplicates : 중복 목록 (읽기만)
   preview    : 분류 미리보기
   apply      : 실제 이동 (-Yes 필요)
-  undo       : 마지막 apply 되돌리기 (-Yes 없으면 미리보기)
+  clean      : 빈 폴더 정리 (-Yes 없으면 미리보기)
+  undo       : 마지막 apply 또는 clean 되돌리기 (-Yes 없으면 미리보기)
 
   preview 와 apply 의 분류 방식 (-By)
   type        : 형식\원래 폴더 (organize, rules.template.yaml)
@@ -14,7 +15,7 @@
 #>
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('survey', 'inventory', 'duplicates', 'preview', 'apply', 'undo')]
+    [ValidateSet('survey', 'inventory', 'duplicates', 'preview', 'apply', 'clean', 'undo')]
     [string]$Step,
     [Parameter(Mandatory)][string]$Root,
     [string]$Dest,
@@ -570,19 +571,133 @@ function Invoke-Apply {
     }
 }
 
+# 빈 폴더를 하위부터 순서대로 찾는다. 파일이 하나라도 있거나 읽을 수 없는 폴더, 코드 프로젝트, 링크는 비었다고 보지 않는다
+function Get-EmptyFolders([string]$Base, $Kept) {
+    $order = New-Object Collections.Generic.List[object]
+    $stack = New-Object Collections.Generic.Stack[object]
+    $stack.Push([pscustomobject]@{ Dir = [IO.DirectoryInfo]$Base; Parent = $null; Empty = $true; Leftover = $false })
+    while ($stack.Count) {
+        $node = $stack.Pop()
+        $order.Add($node)
+        Update-Progress '빈 폴더 찾는 중' $order.Count 0
+        try {
+            $files = $node.Dir.GetFiles()
+            $subs = $node.Dir.GetDirectories()
+        } catch {
+            $node.Empty = $false
+            $e = $_.Exception.GetBaseException()
+            if ($e -is [UnauthorizedAccessException]) { Write-Host "[액세스 거부] $($node.Dir.FullName)" }
+            else { Write-Host "[읽기 실패] $($node.Dir.FullName) : $($e.Message)" }
+            continue
+        }
+        if ($files.Count) {
+            $node.Empty = $false
+            # 윈도우와 맥이 자동으로 만든 파일만 남은 폴더는 따로 알려준다
+            $node.Leftover = -not @($files | Where-Object { 'thumbs.db', 'desktop.ini', '.ds_store' -notcontains $_.Name }).Count
+        }
+        # 저장소는 빈 폴더도 필요하므로 통째로 남긴다
+        if (@($files; $subs) | Where-Object { $_.Name -eq '.git' }) { $node.Empty = $false; $node.Leftover = $false; $Kept['코드 프로젝트']++; continue }
+        foreach ($sub in $subs) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -or "\$($sub.Name)\" -match $skipDir) { $node.Empty = $false; continue }
+            $stack.Push([pscustomobject]@{ Dir = $sub; Parent = $node; Empty = $true; Leftover = $false })
+        }
+    }
+    # 상위 폴더가 항상 먼저 들어 있으므로 거꾸로 보면 하위부터 처리된다. 기준 폴더 자신은 남긴다
+    for ($i = $order.Count - 1; $i -ge 1; $i--) {
+        $node = $order[$i]
+        if ($node.Empty) { $node.Dir; continue }
+        $node.Parent.Empty = $false
+        if ($node.Leftover) { $Kept['Thumbs.db, desktop.ini 등만 남음']++ }
+    }
+}
+
+# 대상 폴더와 분류 위치의 빈 폴더를 지운다. 지우기 전에 기록하므로 undo 로 다시 만들 수 있다
+function Invoke-Clean {
+    $kept = [ordered]@{ '코드 프로젝트' = 0; 'Thumbs.db, desktop.ini 등만 남음' = 0 }
+    $empty = @(foreach ($base in $rootDir, $destDir) {
+            if ([IO.Directory]::Exists($base)) { Get-EmptyFolders $base.TrimEnd('\') $kept }
+        })
+    foreach ($key in $kept.Keys) { if ($kept[$key]) { Write-Host "남겨 둔 폴더 ($key): $($kept[$key])개" } }
+
+    if (-not $Yes) {
+        # 상위 폴더가 함께 지워지는 하위 폴더는 줄여서 보여준다
+        $names = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($d in $empty) { [void]$names.Add($d.FullName) }
+        $inside = @{}
+        $tops = New-Object Collections.Generic.List[string]
+        for ($i = $empty.Count - 1; $i -ge 0; $i--) {
+            $path = $empty[$i].FullName
+            $parent = [IO.Path]::GetDirectoryName($path)
+            if ($names.Contains($parent)) { $inside[$path] = $inside[$parent]; $inside[$path].Count++ }
+            else { $inside[$path] = [pscustomobject]@{ Count = 0 }; $tops.Add($path) }
+        }
+        foreach ($path in $tops | Sort-Object) {
+            Write-Host "$path$(if ($inside[$path].Count) { "  (하위 빈 폴더 $($inside[$path].Count)개 포함)" })"
+        }
+        Write-Host "미리보기: 지울 수 있는 빈 폴더 $($empty.Count)개. 실행하려면 -Yes 를 붙이세요."
+        return
+    }
+    if (-not $empty.Count) { Write-Host '빈 폴더가 없습니다.'; return }
+
+    $journal = "${outDir}journal_$stamp.csv"
+    $writer = New-Object IO.StreamWriter($journal, $false, (New-Object Text.UTF8Encoding $true))
+    $writer.AutoFlush = $true
+    $writer.WriteLine('"From","To","Hash"')
+    $removed = 0
+    $failed = 0
+    $index = 0
+    try {
+        foreach ($d in $empty) {
+            Update-Progress '빈 폴더 지우는 중' ($index++) $empty.Count
+            $writer.WriteLine("`"$($d.FullName)`",`"`",`"DIR`"")
+            $readOnly = $d.Attributes -band [IO.FileAttributes]::ReadOnly
+            try {
+                # 읽기 전용 표시가 있으면 비어 있어도 지워지지 않는다
+                if ($readOnly) { $d.Attributes = $d.Attributes -bxor [IO.FileAttributes]::ReadOnly }
+                $d.Delete()  # 그사이 파일이 생겼으면 실패하고 남는다
+                $removed++
+            } catch {
+                $failed++
+                $e = $_.Exception.GetBaseException()
+                if ($readOnly) { try { $d.Attributes = $d.Attributes -bor [IO.FileAttributes]::ReadOnly } catch { } }
+                if ($e -is [UnauthorizedAccessException]) { Write-Host "[액세스 거부] $($d.FullName)" }
+                else { Write-Warning "지우지 못함: $($d.FullName) : $($e.Message)" }
+            }
+        }
+        Update-Progress '빈 폴더 지우는 중' $empty.Count $empty.Count -NoCancel
+    } finally {
+        $writer.Dispose()
+        Write-Host "빈 폴더 ${removed}개 삭제, 실패 ${failed}개. 기록 -> $journal"
+    }
+}
+
 # 가장 최근의 아직 되돌리지 않은 기록부터 처리한다. -Yes 가 없으면 미리보기
 function Invoke-Undo {
-    $latest = Get-ChildItem -LiteralPath $outDir -Filter 'journal_*.csv' -File |
-        Where-Object Name -notlike '*.undone.csv' | Sort-Object Name | Select-Object -Last 1
+    $journals = @(Get-ChildItem -LiteralPath $outDir -Filter 'journal_*.csv' -File |
+        Where-Object Name -notlike '*.undone.csv' | Sort-Object Name)
+    $latest = $journals | Select-Object -Last 1
     if (-not $latest) { Write-Host "되돌릴 기록이 없습니다: $outDir"; return }
     Write-Host "기록: $($latest.FullName)"
 
     $done = 0
     $skipped = 0
     $entries = @(Import-Csv -LiteralPath $latest.FullName -Encoding UTF8)
+    # clean 기록은 하위 폴더부터 적혀 있으므로 상위 폴더부터 다시 만든다
+    if ($entries.Count -and $entries[0].Hash -eq 'DIR') { [array]::Reverse($entries) }
     $index = 0
     foreach ($m in $entries) {
         Update-Progress $(if ($Yes) { '되돌리는 중' } else { '되돌릴 파일 확인 중' }) ($index++) $entries.Count
+        # clean 이 지운 폴더
+        if ($m.Hash -eq 'DIR') {
+            if ([IO.Directory]::Exists($m.From)) { continue }
+            Write-Host "폴더 다시 만들기: $($m.From)"
+            if ($Yes) {
+                try { [void][IO.Directory]::CreateDirectory($m.From) }
+                catch { Write-Warning "실패: $($_.Exception.GetBaseException().Message)"; $skipped++; continue }
+            }
+            $done++
+            continue
+        }
         $hasFrom = [IO.File]::Exists($m.From)
         $hasTo = [IO.File]::Exists($m.To)
         try {
@@ -616,7 +731,10 @@ function Invoke-Undo {
     }
     Write-Host "복구 ${done}개, 건너뜀 ${skipped}개"
     if ($skipped) { Write-Host "기록은 남겨 둡니다. 원인을 해결한 뒤 다시 실행하세요." }
-    else { Rename-Item -LiteralPath $latest.FullName -NewName ($latest.BaseName + '.undone.csv') }
+    else {
+        Rename-Item -LiteralPath $latest.FullName -NewName ($latest.BaseName + '.undone.csv')
+        if ($journals.Count -gt 1) { Write-Host "이전 작업 $($journals.Count - 1)개를 더 되돌릴 수 있습니다. undo 를 다시 실행하세요." }
+    }
 }
 
 switch ($Step) {
@@ -628,5 +746,6 @@ switch ($Step) {
         if (-not $Yes) { throw "파일을 실제로 옮깁니다. preview 결과를 확인한 뒤 -Yes 를 붙여 실행하세요." }
         if ($By -eq 'type') { Invoke-Apply } else { Invoke-DomainApply }
     }
+    'clean' { Invoke-Clean }
     'undo' { Invoke-Undo }
 }

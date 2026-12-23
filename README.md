@@ -1,6 +1,6 @@
 ﻿# 파일정리 파이프라인
 
-조사 → 중복 확인 → 미리보기 → 실행 (되돌리기 가능)
+조사 → 중복 확인 → 미리보기 → 실행 → 빈 폴더 정리 (되돌리기 가능)
 
 ## 창으로 쓰기
 
@@ -9,6 +9,7 @@
 1. 폴더와 **분류 방식**을 선택합니다.
 2. 조사 → 중복 → 미리보기 → 실행 순서로 누릅니다. 실행 버튼은 미리보기가 성공해야 켜집니다.
 3. 오래 걸리면 진행 막대를 보고, 멈추려면 **중단**을 누릅니다. 이미 옮긴 파일은 **되돌리기**로 복구합니다.
+4. 정리 후 남은 빈 폴더는 **빈 폴더** 버튼으로 지웁니다. 목록을 먼저 보여주고 확인을 받습니다.
 
 | 분류 방식 | `-By` | 결과 위치 | 필요한 것 |
 |---|---|---|---|
@@ -59,6 +60,10 @@ powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step duplicates -Root D:\te
 powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step preview    -Root D:\test_copy
 powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step apply      -Root D:\test_copy -Yes
 
+# 빈 폴더 정리: 먼저 미리보기, 확인 후 -Yes
+powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step clean      -Root D:\test_copy
+powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step clean      -Root D:\test_copy -Yes
+
 # 되돌리기: 먼저 미리보기, 확인 후 -Yes
 powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step undo       -Root D:\test_copy
 powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step undo       -Root D:\test_copy -Yes
@@ -83,7 +88,9 @@ powershell -ExecutionPolicy Bypass -File .\sort.ps1 -Step undo       -Root D:\te
 
 - `apply`는 파일을 옮기고 `<Out>\journal_*.csv`에 이동 기록을 남깁니다. `undo`는 최근 기록부터 한 번에 하나씩 되돌립니다.
 - `undo`는 덮어쓰지 않습니다. 옮긴 뒤 내용이 바뀐 파일은 건너뜁니다.
-- 삭제하거나 내용을 바꾸는 규칙은 되돌릴 수 없습니다. 분류 후 생긴 빈 폴더는 남습니다.
+- 삭제하거나 내용을 바꾸는 규칙은 되돌릴 수 없습니다.
+- `clean`은 대상 폴더와 분류 위치(`-Dest`)에서 **원래부터 비어 있던 폴더도** 지웁니다. 코드 프로젝트(`.git`), 링크, 파일이 하나라도 있는 폴더는 남깁니다. `Thumbs.db`나 `desktop.ini`만 남은 폴더도 지우지 않고 개수만 알려줍니다.
+- `clean`을 되돌리면 폴더는 다시 생기지만 만든 날짜와 권한 설정은 복구되지 않습니다. `clean` 뒤에 파일까지 되돌리려면 `undo`를 두 번 실행하세요.
 - 형식별 `apply` 중에 강제 종료하면 이동 기록이 남지 않을 수 있습니다. 소속별은 파일마다 먼저 기록하므로 되돌릴 수 있습니다.
 - 형식별 분류에서 organize 가 실행되는 동안에는 중단을 눌러도 그 작업이 끝난 뒤에 멈춥니다.
 - `apply` 때 `-Out`을 지정했다면 `undo`에도 같은 값을 넣으세요.

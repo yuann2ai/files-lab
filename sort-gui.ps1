@@ -28,14 +28,15 @@ $cmbMode.Items.AddRange(@('형식별 (organize 필요)', "소속별 - 소속 단
 $cmbMode.SelectedIndex = 0
 
 function New-StepButton([string]$Text, [int]$X) {
-    New-Object Windows.Forms.Button -Property @{ Text = $Text; Location = "$X,80"; Size = '110,32' }
+    New-Object Windows.Forms.Button -Property @{ Text = $Text; Location = "$X,80"; Size = '102,32' }
 }
 $btnInventory = New-StepButton '1. 조사' 12
-$btnDuplicates = New-StepButton '2. 중복' 128
-$btnPreview = New-StepButton '3. 미리보기' 244
-$btnApply = New-StepButton '4. 실행' 360
-$btnUndo = New-StepButton '되돌리기' 500
-$btnSurvey = New-StepButton '소속 단서' 658
+$btnDuplicates = New-StepButton '2. 중복' 118
+$btnPreview = New-StepButton '3. 미리보기' 224
+$btnApply = New-StepButton '4. 실행' 330
+$btnClean = New-StepButton '5. 빈 폴더' 436
+$btnUndo = New-StepButton '되돌리기' 542
+$btnSurvey = New-StepButton '소속 단서' 666
 
 $txtOutput = New-Object Windows.Forms.TextBox -Property @{
     Location = '12,122'; Size = '756,340'; Anchor = 'Top,Bottom,Left,Right'
@@ -57,7 +58,7 @@ $btnCancel = New-Object Windows.Forms.Button -Property @{
     Text = '중단'; Location = '658,489'; Size = '110,28'; Anchor = 'Bottom,Right'; Visible = $false
 }
 $form.Controls.AddRange(@($btnElevate, $btnCancel, $progress, $lblMode, $cmbMode, $label, $txtRoot, $btnBrowse, $btnInventory, $btnDuplicates,
-        $btnPreview, $btnApply, $btnUndo, $btnSurvey, $txtOutput, $status))
+        $btnPreview, $btnApply, $btnClean, $btnUndo, $btnSurvey, $txtOutput, $status))
 
 function Get-Root { $txtRoot.Text.Trim().Trim('"') }
 
@@ -65,7 +66,7 @@ function Update-Buttons {
     $idle = $null -eq $script:process
     $hasRoot = (Get-Root) -and (Test-Path -LiteralPath (Get-Root) -PathType Container)
     foreach ($c in $txtRoot, $btnBrowse, $cmbMode) { $c.Enabled = $idle }
-    foreach ($b in $btnSurvey, $btnInventory, $btnDuplicates, $btnPreview, $btnUndo) { $b.Enabled = $idle -and $hasRoot }
+    foreach ($b in $btnSurvey, $btnInventory, $btnDuplicates, $btnPreview, $btnClean, $btnUndo) { $b.Enabled = $idle -and $hasRoot }
     # 같은 폴더의 미리보기가 성공해야 실행할 수 있다
     $btnApply.Enabled = $idle -and $hasRoot -and ($script:previewedRoot -eq (Get-Root))
     $btnCancel.Visible = $progress.Visible = -not $idle
@@ -206,12 +207,21 @@ $btnApply.Add_Click({
             Start-Step apply $root -Yes
         }
     })
+$btnClean.Add_Click({
+        $script:pendingRoot = Get-Root
+        Start-Step clean $script:pendingRoot -OnSuccess {
+            if ($txtOutput.Text -notmatch '빈 폴더 [1-9]\d*개\. 실행하려면') { return }
+            if (Confirm-Action "결과 창에 표시된 빈 폴더를 지울까요?`n`n되돌리기로 다시 만들 수 있습니다.") {
+                Start-Step clean $script:pendingRoot -Yes
+            }
+        }
+    })
 $btnUndo.Add_Click({
         $script:previewedRoot = $null
         $script:pendingRoot = Get-Root
         Start-Step undo $script:pendingRoot -OnSuccess {
             if ($txtOutput.Text -notmatch '복구 가능 [1-9]') { return }
-            if (Confirm-Action "결과 창에 표시된 파일을 원래 위치로 되돌릴까요?") {
+            if (Confirm-Action "결과 창에 표시된 내용을 되돌릴까요?") {
                 Start-Step undo $script:pendingRoot -Yes
             }
         }
